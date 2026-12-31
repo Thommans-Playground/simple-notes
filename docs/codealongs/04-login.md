@@ -33,7 +33,7 @@ flowchart LR
   M["main.py"] -->|connects| W
 ```
 
-Nothing in `application` or `domain` changes. If you find yourself editing them, something has leaked.
+Nothing in `identity/application` or `identity/domain` changes. If you find yourself editing them, something has leaked.
 
 After each test run, `tests/conftest.py` prints a table of **acceptance criteria** from `docs/usecases`. A test joins the table through its `@pytest.mark.acceptance(...)` line. Use `--uc UC-001` to run one use case, or `--ac AC-001-09` for one criterion.
 
@@ -44,11 +44,11 @@ Start from your finished chapter 3, on a new branch:
 ```bash
 git switch -c feat/chapter-4
 cd backend
-mkdir -p app/adapters/api
-touch app/adapters/__init__.py app/adapters/api/__init__.py
+mkdir -p app/identity/adapters/api
+touch app/identity/adapters/__init__.py app/identity/adapters/api/__init__.py
 ```
 
-Run this chapter's commands from `backend`. If you get badly stuck, `git show ec3fa6d:backend/app/adapters/keycloak.py` shows a finished file.
+Run this chapter's commands from `backend`. If you get badly stuck, `git show ec3fa6d:backend/app/identity/adapters/keycloak.py` shows a finished version. It uses older, flat folders, so its import lines differ.
 
 ## Step 1: settings
 
@@ -140,9 +140,9 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.adapters.keycloak import KeycloakProvider
-from app.application.ports import LoginRejected
 from app.config import Settings
+from app.identity.adapters.keycloak import KeycloakProvider
+from app.identity.ports.identity_provider import LoginRejected
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -194,7 +194,7 @@ uv run pytest tests/test_token_checks.py -q
 
 It fails because there is no Keycloak adapter yet. Write a first version that checks only the signature, issuer and expiry.
 
-**New file: `backend/app/adapters/keycloak.py`**
+**New file: `backend/app/identity/adapters/keycloak.py`**
 
 ```python
 """Keycloak, spoken to over OpenID Connect. Implements IdentityProvider."""
@@ -205,9 +205,9 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 
-from app.application.ports import Authenticated, LoginRejected, Tokens
 from app.config import Settings
-from app.domain.user import User
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import Authenticated, LoginRejected, Tokens
 
 
 class KeycloakProvider:
@@ -259,7 +259,7 @@ In `_decode`, notice `algorithms=["RS256"]`. A token's header names its own algo
 
 `PyJWKClient` downloads Keycloak's public keys and caches them. The token's header says which key to use.
 
-**In `backend/app/adapters/keycloak.py`, replace `verify_bearer`:**
+**In `backend/app/identity/adapters/keycloak.py`, replace `verify_bearer`:**
 
 ```python
     def verify_bearer(self, access_token: str) -> User:
@@ -289,7 +289,7 @@ Now the rest of the `IdentityProvider` port. Four of these are web requests or w
 
 The **client secret** proves to Keycloak that the request comes from your backend. It never goes to the browser.
 
-**In `backend/app/adapters/keycloak.py`, add these four methods above `verify_bearer`:**
+**In `backend/app/identity/adapters/keycloak.py`, add these four methods above `verify_bearer`:**
 
 ```python
     def authorization_url(self, state: str, nonce: str, challenge: str) -> str:
@@ -326,7 +326,7 @@ The **client secret** proves to Keycloak that the request comes from your backen
         self.http.post(f"{self.internal}/logout", data=self._client({"refresh_token": refresh_token}))
 ```
 
-**In `backend/app/adapters/keycloak.py`, add these two helpers above `_decode`:**
+**In `backend/app/identity/adapters/keycloak.py`, add these two helpers above `_decode`:**
 
 ```python
     def _client(self, data: dict) -> dict:
@@ -339,7 +339,7 @@ The **client secret** proves to Keycloak that the request comes from your backen
         return response.json()
 ```
 
-**In `backend/app/adapters/keycloak.py`, add this above `_user`:**
+**In `backend/app/identity/adapters/keycloak.py`, add this above `_user`:**
 
 ```python
     def _authenticated(self, body: dict) -> Authenticated:
@@ -373,7 +373,7 @@ uv run pytest tests/test_token_checks.py -q
 
 Redis stores a value under a name (a **key**) and can delete it by itself after a set time. That suits sessions exactly.
 
-**New file: `backend/app/adapters/redis_store.py`**
+**New file: `backend/app/identity/adapters/redis_store.py`**
 
 ```python
 """Pending logins and sessions in Redis. Implements SessionStore."""
@@ -384,8 +384,9 @@ from dataclasses import asdict
 
 import redis
 
-from app.application.ports import PendingLogin, Session, Tokens
-from app.domain.user import User
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import Tokens
+from app.identity.ports.session_store import PendingLogin, Session
 
 
 def _key(kind: str, secret: str) -> str:
@@ -438,8 +439,8 @@ Try it against your running Redis. A pending login should come back once, then n
 ```bash
 REDIS_PASSWORD=$(grep '^REDIS_PASSWORD=' ../.env | cut -d= -f2) uv run python -c "
 import os
-from app.adapters.redis_store import RedisSessionStore
-from app.application.ports import PendingLogin
+from app.identity.adapters.redis_store import RedisSessionStore
+from app.identity.ports.session_store import PendingLogin
 store = RedisSessionStore('redis://localhost:6379/0', os.environ['REDIS_PASSWORD'])
 store.save_login('demo', PendingLogin('v', 'n'), 60)
 print(store.take_login('demo'))
@@ -469,8 +470,8 @@ Write the tests first. They use the fakes from chapter 3, so no services are nee
 import pytest
 from fastapi.testclient import TestClient
 
-from app.application.auth import AuthService
 from app.config import Settings
+from app.identity.application.auth import AuthService
 from app.main import create_app
 from tests.fakes import BOB, Clock, FakeProvider, MemoryStore
 
@@ -534,11 +535,11 @@ def test_bearer_tokens_are_ignored_unless_switched_on() -> None:
 
 from fastapi import FastAPI
 
-from app.adapters.api.routes import router
-from app.adapters.keycloak import KeycloakProvider
-from app.adapters.redis_store import RedisSessionStore
-from app.application.auth import AuthService
 from app.config import Settings, load_settings
+from app.identity.adapters.api.routes import router
+from app.identity.adapters.keycloak import KeycloakProvider
+from app.identity.adapters.redis_store import RedisSessionStore
+from app.identity.application.auth import AuthService
 
 
 def create_app(settings: Settings | None = None, auth: AuthService | None = None) -> FastAPI:
@@ -564,7 +565,7 @@ app = create_app()
 
 Now a first version of the routes: log in, come back, and say who you are.
 
-**New file: `backend/app/adapters/api/routes.py`**
+**New file: `backend/app/identity/adapters/api/routes.py`**
 
 ```python
 """HTTP in, HTTP out. Decisions belong to the application layer."""
@@ -574,9 +575,9 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.application.auth import LOGIN_TTL, AuthService
-from app.application.ports import LoginRejected
-from app.domain.user import User
+from app.identity.application.auth import LOGIN_TTL, AuthService
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import LoginRejected
 
 SESSION_COOKIE = "session"
 STATE_COOKIE = "login_state"
@@ -651,7 +652,7 @@ uv run pytest tests/test_api.py -q
 
 It is a `POST`, not a `GET`, so that a link or image on another site can't log you out.
 
-**Add to the end of `backend/app/adapters/api/routes.py`:**
+**Add to the end of `backend/app/identity/adapters/api/routes.py`:**
 
 ```python
 @router.post("/auth/logout")
@@ -673,7 +674,7 @@ uv run pytest tests/test_api.py -q
 
 Two different refusals: **401** means "I don't know who you are", and **403** means "I know, and you may not".
 
-**In `backend/app/adapters/api/routes.py`, add this above `_cookie_options`:**
+**In `backend/app/identity/adapters/api/routes.py`, add this above `_cookie_options`:**
 
 ```python
 def require_admin(user: CurrentUser) -> User:
@@ -682,7 +683,7 @@ def require_admin(user: CurrentUser) -> User:
     return user
 ```
 
-**Add to the end of `backend/app/adapters/api/routes.py`:**
+**Add to the end of `backend/app/identity/adapters/api/routes.py`:**
 
 ```python
 @router.get("/admin/check")
@@ -700,7 +701,7 @@ uv run pytest tests/test_api.py -q
 
 Postman is not a browser and holds its own token, which it sends in a header: `Authorization: Bearer <token>`. This is allowed only when `ALLOW_BEARER_TOKENS` is on. Notice that the route changes and `AuthService` doesn't.
 
-**In `backend/app/adapters/api/routes.py`, replace the whole `current_user` function:**
+**In `backend/app/identity/adapters/api/routes.py`, replace the whole `current_user` function:**
 
 ```python
 def current_user(

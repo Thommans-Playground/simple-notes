@@ -28,14 +28,55 @@ The obvious way to write a login is one function inside a web route that talks t
 
 **Hexagonal architecture** fixes this by putting the rules in the middle and everything else around the edge.
 
-Think of a wall socket. Your laptop needs electricity and doesn't care whether it comes from a power station or a solar panel. The **socket** is the agreed shape. Here:
+### The laptop example
 
-| Word | Socket version | In this app |
-|---|---|---|
-| **Domain** | The thing being powered | What a user is |
-| **Application** | What it does with power | The login rules |
-| **Port** | The socket's shape | "I need something that can check a login" |
-| **Adapter** | Whatever is plugged in behind the wall | Keycloak, Redis, or a fake for tests |
+Your laptop needs electricity. It doesn't care whether that comes from a power station, a solar panel or a generator. All it asks for is a plug of the right shape.
+
+```mermaid
+flowchart LR
+  L["Laptop<br/>does your work"] --> S["Socket<br/>the agreed shape"]
+  P["Power station"] -.fits.-> S
+  G["Generator"] -.fits.-> S
+```
+
+Now the same picture for this app:
+
+```mermaid
+flowchart LR
+  L["Login rules<br/>auth.py"] --> S["Port<br/>IdentityProvider"]
+  K["Keycloak adapter<br/>real use"] -.fits.-> S
+  F["FakeProvider<br/>tests"] -.fits.-> S
+```
+
+| Laptop | This app | Word for it | File |
+|---|---|---|---|
+| The laptop doing your work | The login rules | **Application** | `identity/application/auth.py` |
+| The shape of the socket | "I need something that can check a login" | **Port** | `identity/ports/identity_provider.py` |
+| The power station | Keycloak | **Adapter** | chapter 4 |
+| The generator you test with | A fake that says yes or no on demand | **Adapter** | `tests/fakes.py` |
+
+The fourth word, **domain**, is the plain facts the rules talk about, here what a user is (`identity/domain/user.py`). On the laptop, think of your documents: they stay the same whatever powers it.
+
+The point to take away: **you can swap what is behind the socket without opening the laptop.** Your tests plug in the fake, the running app plugs in Keycloak, and `auth.py` is the same in both.
+
+There is a second socket, `SessionStore`, for remembering sessions. Redis plugs into it in the running app, and a dictionary does in tests.
+
+### Where the files go
+
+The app is split by **context** first, meaning a part of the app with its own language, and then by layer. `identity` is who you are. `notes` (chapter 5) is what you do.
+
+```
+backend/app/
+  identity/
+    domain/        what a user is
+    ports/         what the login rules need from outside
+    application/   the login rules
+    adapters/      Keycloak, Redis, web routes (chapter 4)
+  notes/           chapter 5, with the same four folders
+  main.py          plugs adapters into ports (chapter 4)
+```
+
+Imports point one way: adapters use the application, ports and domain; the application uses ports and domain; ports use only the domain; the domain uses none of them.
 
 ## The login you are about to write
 
@@ -64,6 +105,7 @@ Each step is the same loop: **write a test, run it, watch it fail, add code, wat
 flowchart LR
   A["application<br/>the rules"] --> D["domain<br/>who a user is"]
   A --> P["ports<br/>what the rules need"]
+  P --> D
   K["Keycloak, Redis<br/>(chapter 4)"] -.implement.-> P
   F["fakes<br/>(this chapter)"] -.implement.-> P
 ```
@@ -74,19 +116,19 @@ You build this straight into your app, on its own branch:
 git switch -c feat/chapter-3
 cd backend
 uv add "pyjwt[crypto]" redis httpx
-mkdir -p app/domain app/application
-touch app/domain/__init__.py app/application/__init__.py
+mkdir -p app/identity/{domain,ports,application}
+touch app/identity/__init__.py app/identity/{domain,ports,application}/__init__.py
 ```
 
 Run the chapter's commands from `backend`. File paths below start at the top of the repository. After each test run you'll also see an acceptance criteria table. The tests in this chapter aren't tagged for it, so it says `not tested`; ignore it here.
 
-If you get badly stuck, `git show ec3fa6d:backend/app/application/auth.py` shows a finished file. Try for a while first.
+If you get badly stuck, `git show ec3fa6d:backend/app/identity/application/auth.py` shows a finished version. It uses older, flat folders, so its import lines differ. Try for a while first.
 
 ## Step 1: who is a user?
 
 The smallest thing in the app. After login, this is all your code needs to know about a person: a permanent ID, a name to show, and their roles. No password, because your app never has it.
 
-**New file: `backend/app/domain/user.py`**
+**New file: `backend/app/identity/domain/user.py`**
 
 ```python
 from dataclasses import dataclass
@@ -108,7 +150,7 @@ class User:
 Try it:
 
 ```bash
-uv run python -c "from app.domain.user import User; print(User('1', 'bob', frozenset({'admin'})).is_admin)"
+uv run python -c "from app.identity.domain.user import User; print(User('1', 'bob', frozenset({'admin'})).is_admin)"
 ```
 
 It prints `True`.
@@ -125,46 +167,36 @@ It prints `True`.
 
 Logging in needs someone to check passwords, and somewhere to remember sessions. Write down **what** you need, not **who** provides it. These are the ports.
 
-There are two needs, so two ports: **IdentityProvider** (send people to log in, swap codes for tokens, refresh, log out) and **SessionStore** (remember things for a while). The rest of the file is the small bundles of data passed between them:
+There are two needs, so two ports, one file each. Each file holds the port and the small bundles of data that pass through it.
 
-| Name | What it carries | Lives for |
+| File | Port | What the app can ask | Data in the same file |
+|---|---|---|---|
+| `identity_provider.py` | `IdentityProvider` | Send people to log in, swap codes for tokens, refresh, log out | `Tokens`, `Authenticated`, `LoginRejected` |
+| `session_store.py` | `SessionStore` | Remember things for a while | `PendingLogin`, `Session` |
+
+| Data | What it carries | Lives for |
 |---|---|---|
-| `PendingLogin` | The `verifier` and `nonce` for one login in progress | 5 minutes |
+| `Tokens` | The access and refresh tokens | As long as the session |
 | `Authenticated` | What Keycloak told us: the user, the tokens, when they expire | Passed along, not stored |
-| `Session` | A logged-in person, their tokens and a hard end time | Up to 8 hours |
 | `LoginRejected` | The one error for "no" | |
+| `PendingLogin` | The `verifier` and `nonce` for one login in progress | 5 minutes |
+| `Session` | A logged-in person, their tokens and a hard end time | Up to 8 hours |
 
-**New file: `backend/app/application/ports.py`**
+**New file: `backend/app/identity/ports/identity_provider.py`**
 
 ```python
-"""What the application needs from the outside world. Adapters implement these."""
+"""What the application needs from whoever checks logins."""
 
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.domain.user import User
+from app.identity.domain.user import User
 
 
 @dataclass(frozen=True)
 class Tokens:
     access_token: str
     refresh_token: str
-
-
-@dataclass(frozen=True)
-class PendingLogin:
-    """What we remember between sending someone to log in and their return."""
-
-    verifier: str
-    nonce: str
-
-
-@dataclass(frozen=True)
-class Session:
-    user: User
-    tokens: Tokens
-    access_expires_at: float
-    ends_at: float  # the hard limit, however active the person is
 
 
 @dataclass(frozen=True)
@@ -188,6 +220,34 @@ class IdentityProvider(Protocol):
     def logout(self, refresh_token: str) -> None: ...
 
     def verify_bearer(self, access_token: str) -> User: ...
+```
+
+**New file: `backend/app/identity/ports/session_store.py`**
+
+```python
+"""What the application needs from wherever sessions are kept."""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import Tokens
+
+
+@dataclass(frozen=True)
+class PendingLogin:
+    """What we remember between sending someone to log in and their return."""
+
+    verifier: str
+    nonce: str
+
+
+@dataclass(frozen=True)
+class Session:
+    user: User
+    tokens: Tokens
+    access_expires_at: float
+    ends_at: float  # the hard limit, however active the person is
 
 
 class SessionStore(Protocol):
@@ -228,8 +288,9 @@ To test without Keycloak and Redis, write small fakes that fit the ports. They a
 ```python
 """Stand-ins for Keycloak and Redis, so the application can be tested alone."""
 
-from app.application.ports import Authenticated, LoginRejected, PendingLogin, Session, Tokens
-from app.domain.user import User
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import Authenticated, LoginRejected, Tokens
+from app.identity.ports.session_store import PendingLogin, Session
 
 ALICE = User("id-alice", "alice")
 BOB = User("id-bob", "bob", frozenset({"admin"}))
@@ -307,7 +368,7 @@ In the test, `world` is a **fixture**: pytest builds a fresh service, fake provi
 ```python
 import pytest
 
-from app.application.auth import AuthService
+from app.identity.application.auth import AuthService
 from tests.fakes import Clock, FakeProvider, MemoryStore
 
 
@@ -334,9 +395,9 @@ def test_login_creates_a_session(world) -> None:
 uv run pytest tests/test_auth_service.py -q
 ```
 
-It fails with `ModuleNotFoundError`: there is no `app.application.auth` yet. Now write it, with just enough to pass.
+It fails with `ModuleNotFoundError`: there is no `app.identity.application.auth` yet. Now write it, with just enough to pass.
 
-**New file: `backend/app/application/auth.py`**
+**New file: `backend/app/identity/application/auth.py`**
 
 ```python
 """Log in, stay logged in, log out. No FastAPI, Redis or Keycloak here."""
@@ -347,14 +408,9 @@ import secrets
 import time
 from collections.abc import Callable
 
-from app.application.ports import (
-    Authenticated,
-    IdentityProvider,
-    PendingLogin,
-    Session,
-    SessionStore,
-)
-from app.domain.user import User
+from app.identity.domain.user import User
+from app.identity.ports.identity_provider import Authenticated, IdentityProvider
+from app.identity.ports.session_store import PendingLogin, Session, SessionStore
 
 LOGIN_TTL = 5 * 60
 IDLE_TTL = 30 * 60
@@ -437,8 +493,8 @@ The defence: when a login starts, the web layer also puts `state` in a cookie in
 **In `backend/tests/test_auth_service.py`, replace the `AuthService` import line with these two:**
 
 ```python
-from app.application.auth import AuthService
-from app.application.ports import LoginRejected
+from app.identity.application.auth import AuthService
+from app.identity.ports.identity_provider import LoginRejected
 ```
 
 **Add to the end of `backend/tests/test_auth_service.py`:**
@@ -467,14 +523,13 @@ uv run pytest tests/test_auth_service.py -q
 
 `2 failed, 1 passed`. It stops neither. `pytest.raises` means "this must raise that error", and nothing was raised. Add the checks.
 
-**In `backend/app/application/auth.py`, add `LoginRejected` to the import list:**
+**In `backend/app/identity/application/auth.py`, replace the `identity_provider` import line:**
 
 ```python
-    LoginRejected,
-    PendingLogin,
+from app.identity.ports.identity_provider import Authenticated, IdentityProvider, LoginRejected
 ```
 
-**In `backend/app/application/auth.py`, replace the whole `finish_login` method:**
+**In `backend/app/identity/application/auth.py`, replace the whole `finish_login` method:**
 
 ```python
     def finish_login(self, code: str, state: str, browser_state: str | None) -> str:
@@ -515,13 +570,13 @@ Rule 1 matters more than it looks. Your app reads roles from the session, not fr
 **In `backend/tests/test_auth_service.py`, change the `AuthService` import to include `MAX_TTL`:**
 
 ```python
-import MAX_TTL, AuthService
+from app.identity.application.auth import MAX_TTL, AuthService
 ```
 
 **In `backend/tests/test_auth_service.py`, add `BOB` to the fakes import:**
 
 ```python
-import BOB, Clock, FakeProvider
+from tests.fakes import BOB, Clock, FakeProvider, MemoryStore
 ```
 
 **Add to the end of `backend/tests/test_auth_service.py`:**
@@ -560,7 +615,7 @@ uv run pytest tests/test_auth_service.py -q
 
 `3 failed, 3 passed`. `current_user` only reads what was saved at login.
 
-**In `backend/app/application/auth.py`, replace the whole `current_user` method:**
+**In `backend/app/identity/application/auth.py`, replace the whole `current_user` method:**
 
 ```python
     def current_user(self, session_id: str) -> User | None:
@@ -634,7 +689,7 @@ uv run pytest tests/test_auth_service.py -q
 
 `1 failed, 6 passed`. Add `logout`, and `user_from_bearer`, which chapter 4 uses for Postman.
 
-**In `backend/app/application/auth.py`, add these two methods above `_ttl`:**
+**In `backend/app/identity/application/auth.py`, add these two methods above `_ttl`:**
 
 ```python
     def user_from_bearer(self, access_token: str) -> User:
