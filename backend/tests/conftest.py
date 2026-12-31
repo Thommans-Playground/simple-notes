@@ -24,7 +24,11 @@ import pytest
 
 # The repository root on your machine; /app inside the container, where the folder is mounted.
 USECASES_DIR = next(
-    (p / "docs" / "usecases" for p in Path(__file__).resolve().parents if (p / "docs" / "usecases").is_dir()),
+    (
+        p / "docs" / "usecases"
+        for p in Path(__file__).resolve().parents
+        if (p / "docs" / "usecases").is_dir()
+    ),
     Path("docs/usecases"),
 )
 TAG = re.compile(r"@(AC-\d{3}-\d{2,})")
