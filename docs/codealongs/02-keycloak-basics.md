@@ -230,6 +230,7 @@ You clicked all of this together, and `docker compose down -v` would lose it. A 
 ```json
 {
   "realm": "simple-notes",
+  "displayName": "Simple Notes",
   "enabled": true,
   "bruteForceProtected": true,
   "ssoSessionIdleTimeout": 1800,
