@@ -138,6 +138,18 @@ Run the test on your machine:
 cd backend && uv run pytest && cd ..
 ```
 
+**Lint and format.** Ruff finds likely mistakes and keeps the code in one style. Its settings are in `backend/pyproject.toml`.
+
+```bash
+cd backend
+uv add --dev ruff
+uv run ruff check .    # finds problems; add --fix to repair the safe ones
+uv run ruff format .   # formats the code
+cd ..
+```
+
+In VS Code, install the recommended Ruff extension and it does both each time you save. Ruff may wrap a long line differently from the way a chapter shows it. That changes the layout only.
+
 ## 1.4 A development image
 
 **File: `backend/Dockerfile`**
