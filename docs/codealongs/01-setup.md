@@ -1,6 +1,6 @@
 # Chapter 1: Setup
 
-**You will build:** PostgreSQL, Redis and Keycloak running in Docker, and a FastAPI app that answers one request.
+**You will build:** PostgreSQL, Redis and Keycloak running in Docker, and a FastAPI app with a test and hot reload, all in Docker Compose.
 
 **You need:** Docker with Compose, and [uv](https://docs.astral.sh/uv/). Run every command from the repository root unless a step says otherwise.
 
@@ -33,6 +33,7 @@ The ports are 8001 and 8081, not the usual 8000 and 8080, so this project can ru
 .env
 .venv/
 __pycache__/
+.pytest_cache/
 node_modules/
 .next/
 ```
@@ -69,7 +70,98 @@ REVOKE CONNECT ON DATABASE notes FROM PUBLIC;
 
 `\getenv` reads the password from the container's environment, so it is not written in the file.
 
-## 1.3 The services
+## 1.3 A small API with a test
+
+```bash
+mkdir -p backend/app backend/tests
+cd backend
+uv init --bare --name backend --python 3.14
+uv add "fastapi[standard]"
+uv add --dev pytest
+touch app/__init__.py
+cd ..
+```
+
+**File: `backend/app/main.py`**
+
+```python
+from fastapi import FastAPI
+
+app = FastAPI(title="Simple Notes")
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+```
+
+**File: `backend/tests/test_health.py`**
+
+```python
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_health_reports_ok() -> None:
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+```
+
+Add this to the end of `backend/pyproject.toml`, so pytest can import `app`:
+
+```toml
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+```
+
+Run the test on your machine:
+
+```bash
+cd backend && uv run pytest && cd ..
+```
+
+## 1.4 A development image
+
+**File: `backend/Dockerfile`**
+
+```dockerfile
+# Development image: hot reload and test tools. Not for production.
+FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH=/opt/venv/bin:$PATH
+
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked
+
+COPY app ./app
+COPY tests ./tests
+RUN useradd --create-home dev && chown -R dev /app
+USER dev
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--reload", "--reload-dir", "app"]
+```
+
+**File: `backend/.dockerignore`**
+
+```gitignore
+.venv/
+__pycache__/
+.pytest_cache/
+```
+
+The virtual environment is at `/opt/venv`, away from your code, so the folders mounted from your machine cannot hide it. `--reload` restarts the server when a file in `app` changes.
+
+## 1.5 The services
 
 **File: `compose.yaml`**
 
@@ -77,6 +169,23 @@ REVOKE CONNECT ON DATABASE notes FROM PUBLIC;
 name: simple-notes
 
 services:
+  api:
+    build: ./backend
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/tests:/app/tests:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 5s
+      retries: 20
+
   db:
     image: postgres:17-alpine
     environment:
@@ -145,55 +254,27 @@ Three things to notice:
 - `start-dev` runs Keycloak over plain HTTP with relaxed checks. It is for learning on your own machine, never for a server.
 - Keycloak's image has no `curl`, so the health check speaks HTTP through bash. Health is served on port 9000, inside the container only.
 
+The `api` service mounts `app` and `tests` read-only, which is what makes hot reload work. After you add a dependency with `uv add`, rebuild with `docker compose up -d --build`.
+
 Start everything and wait until it is healthy:
 
 ```bash
-docker compose up -d --wait
+docker compose up -d --build --wait
 docker compose ps
 ```
 
-All three services should say `healthy`.
-
-## 1.4 An empty API
-
-```bash
-mkdir -p backend/app
-cd backend
-uv init --bare
-uv add "fastapi[standard]"
-touch app/__init__.py
-cd ..
-```
-
-**File: `backend/app/main.py`**
-
-```python
-from fastapi import FastAPI
-
-app = FastAPI(title="Simple Notes")
-
-
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-```
-
-Run it, and leave it running:
-
-```bash
-cd backend
-uv run uvicorn app.main:app --reload --port 8001
-```
+All four services should say `healthy`.
 
 ## Checkpoint
 
-In a second terminal:
-
 ```bash
 curl http://localhost:8001/health
+docker compose exec api pytest
 ```
 
-You should see `{"status":"ok"}`. Then open <http://localhost:8081> and log in as `admin` with your `KEYCLOAK_ADMIN_PASSWORD`.
+You should see `{"status":"ok"}` and one passing test. Then open <http://localhost:8081> and log in as `admin` with your `KEYCLOAK_ADMIN_PASSWORD`.
+
+To see hot reload, run `docker compose logs -f api`, change `"ok"` in `backend/app/main.py` and save. The log shows a reload, and `curl` shows the new value. Change it back. Press Ctrl+C to stop following the log.
 
 ## Break it
 
