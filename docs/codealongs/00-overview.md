@@ -19,9 +19,9 @@ flowchart LR
 
 | Piece | Holds | Built? |
 |---|---|---|
-| Keycloak | Accounts, passwords, roles | Yes |
-| FastAPI | Login and permission rules | Login: yes. Notes: no |
-| Redis | Sessions and tokens | Yes |
+| Keycloak | Accounts, passwords, roles | Set up |
+| FastAPI | Login and permission rules | Only `/health`. You add login in chapters 3 and 4 |
+| Redis | Sessions and tokens | Running, not yet used |
 | PostgreSQL | Keycloak's data; later, notes | Keycloak's only |
 | Next.js | The screens | No |
 
@@ -57,12 +57,12 @@ flowchart LR
 
 ## Tests
 
-| Test file | Proves | Needs services? |
+| Test file | Written in | Proves |
 |---|---|---|
-| `test_health.py` | The API answers | No |
-| `test_auth_service.py` | Login, replay, expiry and logout rules | No |
-| `test_token_checks.py` | Forged and misdirected tokens are refused | No |
-| `test_api.py` | Cookies and status codes: 401, 403, 200 | No |
+| `test_health.py` | Chapter 1 | The API answers |
+| `test_auth_service.py` | Chapter 3 | Login, replay, expiry and logout rules |
+| `test_token_checks.py` | Chapter 4 | Forged and misdirected tokens are refused |
+| `test_api.py` | Chapter 4 | Cookies and status codes: 401, 403, 200 |
 
 None of these talk to a real Keycloak or Redis. You check that by hand with the checkpoints in each chapter.
 
@@ -72,4 +72,4 @@ cd backend && uv run pytest
 
 The table it prints lists the [acceptance criteria](../usecases). `not tested` means no test claims that criterion yet.
 
-Chapters 1 to 4 are already in the repository. To build 3 and 4 yourself, use the practice copy each chapter sets up.
+Chapter 1 is done in the repository, and so is the realm file from chapter 2. The code for chapters 3 onwards is yours to write. Until then, most criteria show `not tested`.

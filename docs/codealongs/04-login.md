@@ -37,18 +37,18 @@ Nothing in `application` or `domain` changes. If you find yourself editing them,
 
 After each test run, `tests/conftest.py` prints a table of **acceptance criteria** from `docs/usecases`. A test joins the table through its `@pytest.mark.acceptance(...)` line. Use `--uc UC-001` to run one use case, or `--ac AC-001-09` for one criterion.
 
-## Set up a practice copy
+## Set up
+
+Start from your finished chapter 3, on a new branch:
 
 ```bash
-git worktree add ../simple-notes-practice -b practice/chapter-4
-cp .env ../simple-notes-practice/
-cd ../simple-notes-practice/backend
-rm app/config.py app/main.py app/adapters/keycloak.py app/adapters/redis_store.py app/adapters/api/routes.py
-rm tests/test_api.py tests/test_token_checks.py
-uv sync
+git switch -c feat/chapter-4
+cd backend
+mkdir -p app/adapters/api
+touch app/adapters/__init__.py app/adapters/api/__init__.py
 ```
 
-If `../simple-notes-practice` is left over from chapter 3, remove it first with `git worktree remove --force ../simple-notes-practice`. Run this chapter's commands from `simple-notes-practice/backend`.
+Run this chapter's commands from `backend`. If you get badly stuck, `git show ec3fa6d:backend/app/adapters/keycloak.py` shows a finished file.
 
 ## Step 1: settings
 
@@ -527,7 +527,7 @@ def test_bearer_tokens_are_ignored_unless_switched_on() -> None:
 
 `main.py` is the one place that knows every adapter and plugs them together.
 
-**New file: `backend/app/main.py`**
+**Replace the whole of `backend/app/main.py`:**
 
 ```python
 """Connects the adapters to the application. The only place that knows them all."""
@@ -733,9 +733,7 @@ uv run pytest tests/test_api.py tests/test_token_checks.py tests/test_auth_servi
 
 ## Step 7: tell Keycloak about Postman
 
-These two files are already in your copy. Read them; there is nothing to type.
-
-Postman can't keep a secret safely, so it gets its own **public** client that relies on PKCE alone. This is in `infra/keycloak/simple-notes-realm.json`:
+Two files change. Postman can't keep a secret safely, so it gets its own **public** client that relies on PKCE alone. In `infra/keycloak/simple-notes-realm.json`, add a comma after the `notes-backend` client and put this after it, inside `clients`:
 
 ```json
     {
@@ -759,7 +757,108 @@ Postman can't keep a secret safely, so it gets its own **public** client that re
 
 The **mapper** writes `notes-backend` into the token's audience. Without it, your API would refuse Postman's tokens: they would not be meant for it. This is the check you wrote in step 3.
 
-In `compose.yaml`, the `api` service passes in the settings from step 1, and Keycloak gets two more:
+Now make `compose.yaml` match this. The `api` service passes in the settings from step 1 and waits for Keycloak, and Keycloak gets two new settings:
+
+```yaml
+name: simple-notes
+
+services:
+  api:
+    build: ./backend
+    environment:
+      KEYCLOAK_PUBLIC_URL: http://localhost:8081 # what your browser uses
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080 # what this container uses
+      NOTES_CLIENT_SECRET: ${NOTES_CLIENT_SECRET:?set it in .env}
+      REDIRECT_URI: http://localhost:8001/auth/callback
+      REDIS_URL: redis://redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      COOKIE_SECURE: "false" # local HTTP only
+      ALLOW_BEARER_TOKENS: "true" # for Postman
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/tests:/app/tests:ro
+      - ./docs/usecases:/app/docs/usecases:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 5s
+      retries: 20
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_DB: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "notes", "-d", "notes"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set it in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env}
+      KC_DB: postgres
+      KC_DB_URL_HOST: db
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:8081 # the issuer written into tokens
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true" # lets the api call keycloak:8080
+      NOTES_CLIENT_SECRET: ${NOTES_CLIENT_SECRET:?set it in .env}
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"status": "UP"' <&3
+      interval: 5s
+      retries: 40
+
+volumes:
+  db-data:
+```
+
 
 | Keycloak setting | Why |
 |---|---|
@@ -770,7 +869,7 @@ In `compose.yaml`, the `api` service passes in the settings from step 1, and Key
 
 Keycloak skips a realm that already exists. If yours lacks the `postman` client (look under **Clients**), delete the realm: `simple-notes`, **Realm settings**, **Action**, **Delete**. **This removes its users.**
 
-From the top of the practice copy, start the stack with **your** code:
+From the top of the repository:
 
 ```bash
 cd ..
@@ -821,13 +920,6 @@ Cross-site request forgery protection for changing data, security headers and HT
 
 ## Finish
 
-Go back to the repository, start its version of the stack again, and remove the practice copy:
-
-```bash
-cd ../simple-notes
-docker compose up -d --build --wait
-git worktree remove --force ../simple-notes-practice
-git branch -D practice/chapter-4
-```
+Commit your work on the branch and merge it into `main`.
 
 Then type `/vbench:tutor chapter 4`.
