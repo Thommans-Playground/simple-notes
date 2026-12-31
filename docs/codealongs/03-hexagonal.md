@@ -65,7 +65,7 @@ mkdir -p app/domain app/application
 touch app/domain/__init__.py app/application/__init__.py
 ```
 
-Run the chapter's commands from `simple-notes-practice/backend`. File paths below start at the top of that copy.
+Run the chapter's commands from `simple-notes-practice/backend`. After each test run you'll also see an acceptance criteria table. The tests you type here aren't tagged for it, so it says `not tested`; ignore it in this chapter. File paths below start at the top of that copy.
 
 ## Step 1: who is a user?
 
