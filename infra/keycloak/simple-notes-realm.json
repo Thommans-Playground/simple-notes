@@ -1,0 +1,26 @@
+{
+  "realm": "simple-notes",
+  "displayName": "Simple Notes",
+  "enabled": true,
+  "bruteForceProtected": true,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "roles": {
+    "realm": [{ "name": "admin", "description": "Simple Notes administrator" }]
+  },
+  "clients": [
+    {
+      "clientId": "notes-backend",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${NOTES_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8001/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8001/"
+      }
+    }
+  ]
+}
