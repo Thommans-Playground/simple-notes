@@ -1,0 +1,181 @@
+{
+  "info": {
+    "name": "Simple Notes",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "api",
+      "value": "http://localhost:8001"
+    },
+    {
+      "key": "keycloak",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "session",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Keycloak",
+      "item": [
+        {
+          "name": "Discovery document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{keycloak}}/realms/simple-notes/.well-known/openid-configuration",
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Public signing keys",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{keycloak}}/realms/simple-notes/protocol/openid-connect/certs",
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "API with a token",
+      "auth": {
+        "type": "oauth2",
+        "oauth2": [
+          {
+            "key": "grant_type",
+            "value": "authorization_code_with_pkce",
+            "type": "string"
+          },
+          {
+            "key": "tokenName",
+            "value": "simple-notes",
+            "type": "string"
+          },
+          {
+            "key": "authUrl",
+            "value": "{{keycloak}}/realms/simple-notes/protocol/openid-connect/auth",
+            "type": "string"
+          },
+          {
+            "key": "accessTokenUrl",
+            "value": "{{keycloak}}/realms/simple-notes/protocol/openid-connect/token",
+            "type": "string"
+          },
+          {
+            "key": "clientId",
+            "value": "postman",
+            "type": "string"
+          },
+          {
+            "key": "scope",
+            "value": "openid",
+            "type": "string"
+          },
+          {
+            "key": "redirect_uri",
+            "value": "{{api}}/postman/callback",
+            "type": "string"
+          },
+          {
+            "key": "challengeAlgorithm",
+            "value": "S256",
+            "type": "string"
+          },
+          {
+            "key": "addTokenTo",
+            "value": "header",
+            "type": "string"
+          },
+          {
+            "key": "client_authentication",
+            "value": "body",
+            "type": "string"
+          },
+          {
+            "key": "useBrowser",
+            "value": false,
+            "type": "boolean"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{api}}/auth/me"
+          }
+        },
+        {
+          "name": "Admin check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{api}}/admin/check"
+          }
+        }
+      ]
+    },
+    {
+      "name": "API with a session cookie",
+      "item": [
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "session={{session}}"
+              }
+            ],
+            "url": "{{api}}/auth/me",
+            "description": "Set the session variable first. See chapter 4.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Log out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "session={{session}}"
+              }
+            ],
+            "url": "{{api}}/auth/logout",
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "url": "{{api}}/health",
+        "auth": {
+          "type": "noauth"
+        }
+      }
+    }
+  ]
+}
