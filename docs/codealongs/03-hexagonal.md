@@ -4,6 +4,20 @@
 
 **You need:** [chapter 1](01-setup.md).
 
+## Steps at a glance
+
+| Step | You do | Test it: what you should see |
+|---|---|---|
+| 1 | Who is a user | Prints `True` |
+| 2 | The ports | No test: definitions only |
+| 3 | Fakes | No test yet |
+| 4 | Log in | Fails, then `1 passed` |
+| 5 | Attack your own login | `2 failed`, then `3 passed` |
+| 6 | Sessions expire and refresh | `3 failed`, then `6 passed` |
+| 7 | Log out | `1 failed`, then `7 passed` |
+
+[The big picture](00-overview.md) shows where this chapter fits.
+
 ## The problem this solves
 
 The obvious way to write a login is one function inside a web route that talks to Keycloak, saves to Redis and checks the rules, all together. It works, but:

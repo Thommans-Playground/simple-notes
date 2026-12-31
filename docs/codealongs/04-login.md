@@ -4,6 +4,21 @@
 
 **You need:** [chapter 3](03-hexagonal.md), and [chapter 2](02-keycloak-basics.md) for what a realm and a client are.
 
+## Steps at a glance
+
+| Step | You do | Test it: what you should see |
+|---|---|---|
+| 1 | Settings | No test yet |
+| 2 | What is in a token | Reading only |
+| 3 | Token checks | `2 failed`, then `6 passed` |
+| 4 | Talk to Keycloak | Still `6 passed` |
+| 5 | Redis sessions | A login printed once, then `None` |
+| 6 | Web routes | `3 failed`, then up to `17 passed` |
+| 7 | The Postman client | Reading only |
+| 8 | Run it for real | Log in from the browser and Postman |
+
+[The big picture](00-overview.md) shows where this chapter fits.
+
 ## Where we are
 
 Chapter 3 wrote the rules and plugged fakes into them. Now you write the real things to plug in.

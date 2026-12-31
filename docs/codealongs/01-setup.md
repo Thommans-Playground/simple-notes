@@ -4,6 +4,18 @@
 
 **You need:** Docker with Compose, and [uv](https://docs.astral.sh/uv/). Run every command from the repository root unless a step says otherwise.
 
+## Steps at a glance
+
+| Step | You do | Test it: what you should see |
+|---|---|---|
+| 1.1 | Keep secrets out of Git | `.env` does not show in `git status` |
+| 1.2 | Give Keycloak its own database | Checked in *Break it* |
+| 1.3 | A small API with a test | `1 passed` |
+| 1.4 | A development image | Checked in 1.5 |
+| 1.5 | Start the services | All four `healthy`; `/health` answers |
+
+[The big picture](00-overview.md) shows where this chapter fits.
+
 ## The pieces
 
 ```mermaid
