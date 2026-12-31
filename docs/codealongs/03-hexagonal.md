@@ -28,14 +28,38 @@ The obvious way to write a login is one function inside a web route that talks t
 
 **Hexagonal architecture** fixes this by putting the rules in the middle and everything else around the edge.
 
-Think of a wall socket. Your laptop needs electricity and doesn't care whether it comes from a power station or a solar panel. The **socket** is the agreed shape. Here:
+### The laptop example
 
-| Word | Socket version | In this app |
-|---|---|---|
-| **Domain** | The thing being powered | What a user is |
-| **Application** | What it does with power | The login rules |
-| **Port** | The socket's shape | "I need something that can check a login" |
-| **Adapter** | Whatever is plugged in behind the wall | Keycloak, Redis, or a fake for tests |
+Your laptop needs electricity. It doesn't care whether that comes from a power station, a solar panel or a generator. All it asks for is a plug of the right shape.
+
+```mermaid
+flowchart LR
+  L["Laptop<br/>does your work"] --> S["Socket<br/>the agreed shape"]
+  P["Power station"] -.fits.-> S
+  G["Generator"] -.fits.-> S
+```
+
+Now the same picture for this app:
+
+```mermaid
+flowchart LR
+  L["Login rules<br/>auth.py"] --> S["Port<br/>IdentityProvider"]
+  K["Keycloak adapter<br/>real use"] -.fits.-> S
+  F["FakeProvider<br/>tests"] -.fits.-> S
+```
+
+| Laptop | This app | Word for it | File |
+|---|---|---|---|
+| The laptop doing your work | The login rules | **Application** | `application/auth.py` |
+| The shape of the socket | "I need something that can check a login" | **Port** | `application/ports.py` |
+| The power station | Keycloak | **Adapter** | chapter 4 |
+| The generator you test with | A fake that says yes or no on demand | **Adapter** | `tests/fakes.py` |
+
+The fourth word, **domain**, is the plain facts the rules talk about, here what a user is (`domain/user.py`). On the laptop, think of your documents: they stay the same whatever powers it.
+
+The point to take away: **you can swap what is behind the socket without opening the laptop.** Your tests plug in the fake, the running app plugs in Keycloak, and `auth.py` is the same in both.
+
+There is a second socket, `SessionStore`, for remembering sessions. Redis plugs into it in the running app, and a dictionary does in tests.
 
 ## The login you are about to write
 
