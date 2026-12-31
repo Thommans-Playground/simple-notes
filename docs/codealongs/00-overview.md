@@ -35,7 +35,7 @@ flowchart LR
   RS["redis_store.py"] -.-> PORTS
 ```
 
-The middle never imports the edges, so its rules are tested with nothing running.
+The middle never imports the edges, so its rules are tested with nothing running. The code is split by context first (`identity`, then `notes`), and each has its own `domain`, `ports`, `application` and `adapters` folders.
 
 ## The road
 
