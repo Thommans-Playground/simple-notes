@@ -27,6 +27,8 @@ flowchart LR
 
 ## Inside the backend
 
+The `identity` context, as it will be after chapter 4:
+
 ```mermaid
 flowchart LR
   IN["routes.py"] --> APP["application<br/>AuthService"] --> DOM["domain<br/>User"]
