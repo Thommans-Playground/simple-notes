@@ -1,0 +1,3 @@
+# How this project likes to work with VBench.
+git:
+  merge: merge        # keep a merge commit, so each feature branch stays visible
