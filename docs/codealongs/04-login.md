@@ -1,0 +1,704 @@
+# Chapter 4: Login, sessions and Postman
+
+**You will build:** the Keycloak and Redis adapters, the routes, and a Postman collection.
+
+**You need:** [chapter 3](03-hexagonal.md).
+
+## Two ways to call the API
+
+```mermaid
+flowchart LR
+  B["Browser"] -- "session cookie" --> A["FastAPI"]
+  P["Postman"] -- "bearer token" --> A
+  P -- "logs in" --> K["Keycloak"]
+  A -- "code, refresh, keys" --> K
+  A --> R["Redis"]
+```
+
+| | Browser | Postman |
+|---|---|---|
+| Client in Keycloak | `notes-backend`, with a secret | `postman`, public, PKCE only |
+| Who holds the tokens | The backend, in Redis | Postman |
+| Sent with each request | An HttpOnly cookie | `Authorization: Bearer …` |
+
+Your frontend will use the cookie, so tokens never reach the browser (NFR-002). Bearer tokens are for tools, and are **off** unless `ALLOW_BEARER_TOKENS=true`. Leave it off anywhere you don't need it.
+
+## 4.1 Settings
+
+**File: `backend/app/config.py`**
+
+```python
+"""Settings from environment variables."""
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    keycloak_public_url: str = "http://localhost:8081"
+    keycloak_internal_url: str = "http://localhost:8081"
+    realm: str = "simple-notes"
+    client_id: str = "notes-backend"
+    client_secret: str = ""
+    redirect_uri: str = "http://localhost:8001/auth/callback"
+    redis_url: str = "redis://localhost:6379/0"
+    redis_password: str | None = None
+    cookie_secure: bool = True
+    allow_bearer: bool = False
+
+
+def load_settings(env=os.environ) -> Settings:
+    d = Settings()
+    return Settings(
+        keycloak_public_url=env.get("KEYCLOAK_PUBLIC_URL", d.keycloak_public_url),
+        keycloak_internal_url=env.get("KEYCLOAK_INTERNAL_URL", d.keycloak_internal_url),
+        realm=env.get("KEYCLOAK_REALM", d.realm),
+        client_id=env.get("KEYCLOAK_CLIENT_ID", d.client_id),
+        client_secret=env.get("NOTES_CLIENT_SECRET", d.client_secret),
+        redirect_uri=env.get("REDIRECT_URI", d.redirect_uri),
+        redis_url=env.get("REDIS_URL", d.redis_url),
+        redis_password=env.get("REDIS_PASSWORD"),
+        cookie_secure=env.get("COOKIE_SECURE", "true").lower() != "false",
+        allow_bearer=env.get("ALLOW_BEARER_TOKENS", "false").lower() == "true",
+    )
+```
+
+## 4.2 The Keycloak adapter
+
+**File: `backend/app/adapters/keycloak.py`**
+
+```python
+"""Keycloak, spoken to over OpenID Connect. Implements IdentityProvider."""
+
+import time
+from urllib.parse import urlencode
+
+import httpx
+import jwt
+
+from app.application.ports import Authenticated, LoginRejected, Tokens
+from app.config import Settings
+from app.domain.user import User
+
+
+class KeycloakProvider:
+    def __init__(self, settings: Settings, signing_keys=None, http: httpx.Client | None = None) -> None:
+        self.settings = settings
+        # The browser uses the public address; this container uses the internal one.
+        self.issuer = f"{settings.keycloak_public_url}/realms/{settings.realm}"
+        self.public = f"{self.issuer}/protocol/openid-connect"
+        self.internal = f"{settings.keycloak_internal_url}/realms/{settings.realm}/protocol/openid-connect"
+        self.keys = signing_keys or jwt.PyJWKClient(f"{self.internal}/certs")
+        self.http = http or httpx.Client(timeout=10)
+
+    def authorization_url(self, state: str, nonce: str, challenge: str) -> str:
+        query = urlencode({
+            "client_id": self.settings.client_id,
+            "redirect_uri": self.settings.redirect_uri,
+            "response_type": "code",
+            "scope": "openid",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        })
+        return f"{self.public}/auth?{query}"
+
+    def exchange_code(self, code: str, verifier: str, nonce: str) -> Authenticated:
+        body = self._token_request({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": self.settings.redirect_uri,
+            "code_verifier": verifier,
+        })
+        identity = self._decode(body.get("id_token", ""), audience=self.settings.client_id)
+        if identity.get("nonce") != nonce:
+            raise LoginRejected("the ID token was not issued for this login")
+        return self._authenticated(body)
+
+    def refresh(self, refresh_token: str) -> Authenticated:
+        return self._authenticated(
+            self._token_request({"grant_type": "refresh_token", "refresh_token": refresh_token})
+        )
+
+    def logout(self, refresh_token: str) -> None:
+        self.http.post(f"{self.internal}/logout", data=self._client({"refresh_token": refresh_token}))
+
+    def verify_bearer(self, access_token: str) -> User:
+        """For callers such as Postman. The token must be meant for this API."""
+        claims = self._decode(access_token, audience=self.settings.client_id)
+        if claims.get("typ") != "Bearer":
+            raise LoginRejected("this is not an access token")
+        return self._user(claims)
+
+    def _client(self, data: dict) -> dict:
+        return data | {"client_id": self.settings.client_id, "client_secret": self.settings.client_secret}
+
+    def _token_request(self, data: dict) -> dict:
+        response = self.http.post(f"{self.internal}/token", data=self._client(data))
+        if response.status_code != 200:
+            raise LoginRejected(response.json().get("error", "token request failed"))
+        return response.json()
+
+    def _decode(self, token: str, audience: str | None) -> dict:
+        """Check signature, issuer, expiry and, when given, audience."""
+        try:
+            key = self.keys.get_signing_key_from_jwt(token).key
+            return jwt.decode(
+                token,
+                key,
+                algorithms=["RS256"],  # fixed here: never taken from the token
+                issuer=self.issuer,
+                audience=audience,
+                options={"require": ["exp", "iss", "sub"], "verify_aud": audience is not None},
+            )
+        except jwt.PyJWTError as error:
+            raise LoginRejected(f"invalid token: {error}") from error
+
+    def _authenticated(self, body: dict) -> Authenticated:
+        # Keycloak does not list the client in this token's audience; check `azp` instead.
+        claims = self._decode(body["access_token"], audience=None)
+        if claims.get("azp") != self.settings.client_id:
+            raise LoginRejected("the token was issued to another client")
+        return Authenticated(
+            user=self._user(claims),
+            tokens=Tokens(body["access_token"], body["refresh_token"]),
+            access_expires_at=time.time() + body["expires_in"] - 10,
+        )
+
+    def _user(self, claims: dict) -> User:
+        return User(
+            id=claims["sub"],
+            username=claims.get("preferred_username", ""),
+            roles=frozenset(claims.get("realm_access", {}).get("roles", [])),
+        )
+```
+
+Every token is checked for **signature, issuer and expiry**. On top of that:
+
+- The **ID token** must have your client as its audience and carry your `nonce`.
+- The **session's access token** must have `azp` equal to your client: it was issued to you.
+- A **bearer token** must name `notes-backend` in its audience. Without this, a token meant for another app would work on yours.
+
+## 4.3 The Redis adapter
+
+**File: `backend/app/adapters/redis_store.py`**
+
+```python
+"""Pending logins and sessions in Redis. Implements SessionStore."""
+
+import hashlib
+import json
+from dataclasses import asdict
+
+import redis
+
+from app.application.ports import PendingLogin, Session, Tokens
+from app.domain.user import User
+
+
+def _key(kind: str, secret: str) -> str:
+    # Store a hash, so reading Redis does not give away usable session IDs.
+    return f"{kind}:{hashlib.sha256(secret.encode()).hexdigest()}"
+
+
+class RedisSessionStore:
+    def __init__(self, url: str, password: str | None) -> None:
+        self.redis = redis.Redis.from_url(url, password=password, decode_responses=True)
+
+    def save_login(self, state: str, login: PendingLogin, ttl: int) -> None:
+        self.redis.set(_key("login", state), json.dumps(asdict(login)), ex=ttl)
+
+    def take_login(self, state: str) -> PendingLogin | None:
+        raw = self.redis.getdel(_key("login", state))
+        return PendingLogin(**json.loads(raw)) if raw else None
+
+    def save_session(self, session_id: str, session: Session, ttl: int) -> None:
+        data = asdict(session)
+        data["user"]["roles"] = sorted(session.user.roles)
+        self.redis.set(_key("session", session_id), json.dumps(data), ex=ttl)
+
+    def get_session(self, session_id: str) -> Session | None:
+        raw = self.redis.get(_key("session", session_id))
+        if not raw:
+            return None
+        data = json.loads(raw)
+        user = data["user"]
+        return Session(
+            user=User(user["id"], user["username"], frozenset(user["roles"])),
+            tokens=Tokens(**data["tokens"]),
+            access_expires_at=data["access_expires_at"],
+            ends_at=data["ends_at"],
+        )
+
+    def delete_session(self, session_id: str) -> None:
+        self.redis.delete(_key("session", session_id))
+```
+
+## 4.4 Routes and wiring
+
+**File: `backend/app/adapters/api/routes.py`**
+
+```python
+"""HTTP in, HTTP out. Decisions belong to the application layer."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+
+from app.application.auth import LOGIN_TTL, AuthService
+from app.application.ports import LoginRejected
+from app.domain.user import User
+
+SESSION_COOKIE = "session"
+STATE_COOKIE = "login_state"
+
+router = APIRouter()
+
+
+def auth_service(request: Request) -> AuthService:
+    return request.app.state.auth
+
+
+Auth = Annotated[AuthService, Depends(auth_service)]
+
+
+def current_user(
+    request: Request,
+    auth: Auth,
+    session: Annotated[str | None, Cookie()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> User:
+    """The session cookie, or a bearer token where that is switched on."""
+    user = None
+    if authorization and request.app.state.settings.allow_bearer:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            try:
+                user = auth.user_from_bearer(token)
+            except LoginRejected:
+                user = None
+    elif session:
+        user = auth.current_user(session)
+    if user is None:
+        raise HTTPException(401, "not logged in")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def require_admin(user: CurrentUser) -> User:
+    if not user.is_admin:
+        raise HTTPException(403, "admin role required")
+    return user
+
+
+def _cookie_options(request: Request) -> dict:
+    return {"httponly": True, "samesite": "lax", "secure": request.app.state.settings.cookie_secure}
+
+
+@router.get("/auth/login")
+def login(request: Request, auth: Auth) -> RedirectResponse:
+    state, url = auth.start_login()
+    response = RedirectResponse(url, status_code=302)
+    response.set_cookie(STATE_COOKIE, state, max_age=LOGIN_TTL, **_cookie_options(request))
+    return response
+
+
+@router.get("/auth/callback")
+def callback(
+    request: Request,
+    auth: Auth,
+    code: str = "",
+    state: str = "",
+    login_state: Annotated[str | None, Cookie()] = None,
+) -> RedirectResponse:
+    try:
+        session_id = auth.finish_login(code, state, login_state)
+    except LoginRejected as error:
+        raise HTTPException(400, str(error)) from error
+    response = RedirectResponse("/auth/me", status_code=302)
+    response.set_cookie(SESSION_COOKIE, session_id, **_cookie_options(request))
+    response.delete_cookie(STATE_COOKIE)
+    return response
+
+
+@router.get("/auth/me")
+def me(user: CurrentUser) -> dict:
+    return {"id": user.id, "username": user.username, "is_admin": user.is_admin, "roles": sorted(user.roles)}
+
+
+@router.post("/auth/logout")
+def logout(auth: Auth, session: Annotated[str | None, Cookie()] = None) -> JSONResponse:
+    if session:
+        auth.logout(session)
+    response = JSONResponse({"status": "logged out"})
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@router.get("/admin/check")
+def admin_check(user: Annotated[User, Depends(require_admin)]) -> dict[str, str]:
+    return {"status": "you are an admin", "username": user.username}
+```
+
+**File: `backend/app/main.py`**
+
+```python
+"""Connects the adapters to the application. The only place that knows them all."""
+
+from fastapi import FastAPI
+
+from app.adapters.api.routes import router
+from app.adapters.keycloak import KeycloakProvider
+from app.adapters.redis_store import RedisSessionStore
+from app.application.auth import AuthService
+from app.config import Settings, load_settings
+
+
+def create_app(settings: Settings | None = None, auth: AuthService | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    app = FastAPI(title="Simple Notes")
+    app.state.settings = settings
+    # Neither adapter connects until it is used, so tests need no services.
+    app.state.auth = auth or AuthService(
+        KeycloakProvider(settings),
+        RedisSessionStore(settings.redis_url, settings.redis_password),
+    )
+    app.include_router(router)
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return app
+
+
+app = create_app()
+```
+
+## 4.5 Tests
+
+**File: `backend/tests/test_api.py`**
+
+```python
+from fastapi.testclient import TestClient
+
+from app.application.auth import AuthService
+from app.config import Settings
+from app.main import create_app
+from tests.fakes import BOB, Clock, FakeProvider, MemoryStore
+
+
+def build(allow_bearer: bool = False):
+    clock = Clock()
+    provider = FakeProvider(clock)
+    auth = AuthService(provider, MemoryStore(), clock)
+    app = create_app(Settings(cookie_secure=False, allow_bearer=allow_bearer), auth)
+    return TestClient(app, follow_redirects=False), provider
+
+
+def log_in(client: TestClient) -> None:
+    client.get("/auth/login")
+    state = client.cookies["login_state"]
+    client.get(f"/auth/callback?code=good-code&state={state}")
+
+
+def test_me_needs_a_login() -> None:
+    client, _ = build()
+
+    assert client.get("/auth/me").status_code == 401
+
+
+def test_login_then_me_then_logout() -> None:
+    client, _ = build()
+    log_in(client)
+
+    assert client.get("/auth/me").json()["username"] == "alice"
+    client.post("/auth/logout")
+    assert client.get("/auth/me").status_code == 401
+
+
+def test_only_an_admin_passes_the_admin_check() -> None:
+    client, provider = build()
+    log_in(client)
+    assert client.get("/admin/check").status_code == 403
+
+    provider.user = BOB
+    log_in(client)
+    assert client.get("/admin/check").status_code == 200
+
+
+def test_bearer_tokens_are_ignored_unless_switched_on() -> None:
+    headers = {"Authorization": "Bearer good-token"}
+
+    assert build()[0].get("/auth/me", headers=headers).status_code == 401
+    assert build(allow_bearer=True)[0].get("/auth/me", headers=headers).status_code == 200
+```
+
+**File: `backend/tests/test_token_checks.py`**
+
+```python
+"""The token checks, using a key made here instead of Keycloak's."""
+
+import time
+from types import SimpleNamespace
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.adapters.keycloak import KeycloakProvider
+from app.application.ports import LoginRejected
+from app.config import Settings
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class Keys:
+    def get_signing_key_from_jwt(self, token: str):
+        return SimpleNamespace(key=KEY.public_key())
+
+
+def token(key=KEY, **changes) -> str:
+    claims = {
+        "sub": "id-alice",
+        "iss": "http://localhost:8081/realms/simple-notes",
+        "aud": "notes-backend",
+        "typ": "Bearer",
+        "exp": time.time() + 60,
+    } | changes
+    return jwt.encode(claims, key, algorithm="RS256")
+
+
+provider = KeycloakProvider(Settings(), signing_keys=Keys())
+
+
+def test_a_good_token_is_accepted() -> None:
+    assert provider.verify_bearer(token()).id == "id-alice"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        token(key=OTHER_KEY),
+        token(iss="http://evil.test/realms/simple-notes"),
+        token(aud="another-app"),
+        token(exp=time.time() - 60),
+        token(typ="ID"),
+    ],
+    ids=["wrong signature", "wrong issuer", "wrong audience", "expired", "not an access token"],
+)
+def test_a_bad_token_is_refused(bad: str) -> None:
+    with pytest.raises(LoginRejected):
+        provider.verify_bearer(bad)
+```
+
+## 4.6 The realm and the services
+
+The realm gains the `postman` client. Its **audience mapper** adds `notes-backend` to the tokens Postman gets.
+
+**File: `infra/keycloak/simple-notes-realm.json`**
+
+```json
+{
+  "realm": "simple-notes",
+  "displayName": "Simple Notes",
+  "enabled": true,
+  "bruteForceProtected": true,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "roles": {
+    "realm": [{ "name": "admin", "description": "Simple Notes administrator" }]
+  },
+  "clients": [
+    {
+      "clientId": "notes-backend",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${NOTES_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8001/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8001/"
+      }
+    },
+    {
+      "clientId": "postman",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8001/postman/callback"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "notes-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "notes-backend", "access.token.claim": "true" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+**File: `compose.yaml`**
+
+```yaml
+name: simple-notes
+
+services:
+  api:
+    build: ./backend
+    environment:
+      KEYCLOAK_PUBLIC_URL: http://localhost:8081 # what your browser uses
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080 # what this container uses
+      NOTES_CLIENT_SECRET: ${NOTES_CLIENT_SECRET:?set it in .env}
+      REDIRECT_URI: http://localhost:8001/auth/callback
+      REDIS_URL: redis://redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      COOKIE_SECURE: "false" # local HTTP only
+      ALLOW_BEARER_TOKENS: "true" # for Postman
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/tests:/app/tests:ro
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 5s
+      retries: 20
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_DB: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set it in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "notes", "-d", "notes"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set it in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set it in .env}
+      KC_DB: postgres
+      KC_DB_URL_HOST: db
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:8081 # the issuer written into tokens
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true" # lets the api call keycloak:8080
+      NOTES_CLIENT_SECRET: ${NOTES_CLIENT_SECRET:?set it in .env}
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"status": "UP"' <&3
+      interval: 5s
+      retries: 40
+
+volumes:
+  db-data:
+```
+
+`KC_HOSTNAME` fixes the issuer to the address your browser uses. `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` still lets the API container call Keycloak as `keycloak:8080`.
+
+## 4.7 Start it
+
+Keycloak skips a realm that already exists, so delete the old one to load the new file. **This removes its users.** In the console: `simple-notes`, **Realm settings**, **Action**, **Delete**. Then:
+
+```bash
+docker compose up -d --build --wait --force-recreate
+```
+
+Create `alice` and `bob` as in [chapter 2](02-keycloak-basics.md), section 2.5, and give `bob` the `admin` role.
+
+## 4.8 Use it from the browser
+
+Open <http://localhost:8001/auth/login>. Log in, and you land on `/auth/me` showing who you are.
+
+## 4.9 Use it from Postman
+
+1. **Import** `contracts/simple-notes.postman_collection.json`.
+2. Open the folder **API with a token**, tab **Authorization**, and choose **Get New Access Token**.
+3. Log in as `bob` in the window that opens, then choose **Use Token**.
+4. Send **Who am I** and **Admin check**.
+
+Leave **Authorize using browser** unticked, so the code stays inside Postman. The token lasts 5 minutes; get a new one when you see `401`.
+
+To try the **cookie** instead: log in as in 4.8, open the browser's developer tools, copy the value of the `session` cookie into the collection variable `session`, and send the requests in **API with a session cookie**. That value is as good as your password until it expires: don't share it, and log out when done.
+
+## Checkpoint
+
+```bash
+docker compose exec api pytest
+```
+
+All tests pass. `alice` gets `403` from `/admin/check` and `bob` gets `200`. After **Log out**, the same cookie gets `401`.
+
+## Break it
+
+| Try | What happens | What it protects against |
+|---|---|---|
+| Reload the `/auth/callback?...` address from your history | `400` | Replaying a login |
+| Send the **ID token** as the bearer token | `401` | Using a token for the wrong purpose |
+| Set `ALLOW_BEARER_TOKENS` to `"false"`, then `docker compose up -d` | Postman gets `401` | Tokens working where they shouldn't |
+| Remove `bob`'s `admin` role while logged in | `403` within 5 minutes | Old permissions living on |
+
+## Not done yet
+
+Cross-site request forgery protection for changing data, security headers and HTTPS come in chapter 8.
+
+## Check yourself
+
+Type `/vbench:tutor chapter 4`.
