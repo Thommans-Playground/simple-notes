@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.application.auth import AuthService
@@ -20,12 +21,14 @@ def log_in(client: TestClient) -> None:
     client.get(f"/auth/callback?code=good-code&state={state}")
 
 
+@pytest.mark.acceptance("AC-001-08")
 def test_me_needs_a_login() -> None:
     client, _ = build()
 
     assert client.get("/auth/me").status_code == 401
 
 
+@pytest.mark.acceptance("AC-001-01", "AC-001-07")
 def test_login_then_me_then_logout() -> None:
     client, _ = build()
     log_in(client)
@@ -35,6 +38,7 @@ def test_login_then_me_then_logout() -> None:
     assert client.get("/auth/me").status_code == 401
 
 
+@pytest.mark.acceptance("AC-002-01")
 def test_only_an_admin_passes_the_admin_check() -> None:
     client, provider = build()
     log_in(client)
@@ -45,6 +49,7 @@ def test_only_an_admin_passes_the_admin_check() -> None:
     assert client.get("/admin/check").status_code == 200
 
 
+@pytest.mark.acceptance("AC-001-10")
 def test_bearer_tokens_are_ignored_unless_switched_on() -> None:
     headers = {"Authorization": "Bearer good-token"}
 

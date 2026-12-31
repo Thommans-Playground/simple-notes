@@ -49,6 +49,7 @@ def test_a_good_token_is_accepted() -> None:
     ],
     ids=["wrong signature", "wrong issuer", "wrong audience", "expired", "not an access token"],
 )
+@pytest.mark.acceptance("AC-001-09")
 def test_a_bad_token_is_refused(bad: str) -> None:
     with pytest.raises(LoginRejected):
         provider.verify_bearer(bad)
