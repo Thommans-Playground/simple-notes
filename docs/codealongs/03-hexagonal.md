@@ -68,18 +68,19 @@ flowchart LR
   F["fakes<br/>(this chapter)"] -.implement.-> P
 ```
 
-The repository already holds the finished files, so practise in a second copy. Your running stack is not touched.
+You build this straight into your app, on its own branch:
 
 ```bash
-git worktree add ../simple-notes-practice -b practice/chapter-3
-cd ../simple-notes-practice/backend
-rm -r app/domain app/application tests/fakes.py tests/test_auth_service.py
-uv sync
+git switch -c feat/chapter-3
+cd backend
+uv add "pyjwt[crypto]" redis httpx
 mkdir -p app/domain app/application
 touch app/domain/__init__.py app/application/__init__.py
 ```
 
-Run the chapter's commands from `simple-notes-practice/backend`. After each test run you'll also see an acceptance criteria table. The tests you type here aren't tagged for it, so it says `not tested`; ignore it in this chapter. File paths below start at the top of that copy.
+Run the chapter's commands from `backend`. File paths below start at the top of the repository. After each test run you'll also see an acceptance criteria table. The tests in this chapter aren't tagged for it, so it says `not tested`; ignore it here.
+
+If you get badly stuck, `git show ec3fa6d:backend/app/application/auth.py` shows a finished file. Try for a while first.
 
 ## Step 1: who is a user?
 
@@ -675,12 +676,7 @@ No code is given for this one. Write a test that an unknown session ID returns n
 
 Look at the imports at the top of `auth.py`: Python's own modules, your ports and your `User`. No FastAPI, no `redis`, no `httpx`. `AuthService` has never heard of Keycloak or Redis. Chapter 4 writes the two real adapters, and none of this code changes.
 
-To remove the practice copy, go back to the repository and run:
-
-```bash
-git worktree remove --force ../simple-notes-practice
-git branch -D practice/chapter-3
-```
+Commit your work on the branch and merge it into `main`.
 
 Then type `/vbench:tutor chapter 3`.
 

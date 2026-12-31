@@ -16,7 +16,7 @@
 | 2.6 | Log in by hand | A token; only `bob` has `admin` |
 | 2.7 | Save the setup as a file | The realm comes back after a reset |
 
-The repository already has the file and settings from 2.7. It also has the `postman` client that chapter 4 adds.
+The repository already has the file and settings from 2.7.
 
 [The big picture](00-overview.md) shows where this chapter fits.
 
