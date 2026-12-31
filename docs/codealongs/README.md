@@ -1,6 +1,6 @@
 # Codealongs
 
-Build Simple Notes yourself, one chapter at a time. The requirements are in [docs/requirements](../requirements/README.md).
+Start with [the big picture](00-overview.md). Then build Simple Notes yourself, one chapter at a time. The requirements are in [docs/requirements](../requirements/README.md).
 
 | # | Chapter | Status |
 |---|---|---|

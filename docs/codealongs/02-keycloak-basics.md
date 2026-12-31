@@ -4,6 +4,22 @@
 
 **You need:** [chapter 1](01-setup.md) finished and its services running.
 
+## Steps at a glance
+
+| Step | You do | Test it: what you should see |
+|---|---|---|
+| 2.1 | Create the realm | `simple-notes` in the menu |
+| 2.2 | Session limits and lockout | Settings saved |
+| 2.3 | Create the client | A client secret to copy |
+| 2.4 | Create the `admin` role | Listed under Realm roles |
+| 2.5 | Create two users | Both listed under Users |
+| 2.6 | Log in by hand | A token; only `bob` has `admin` |
+| 2.7 | Save the setup as a file | The realm comes back after a reset |
+
+The repository already has the file and settings from 2.7. It also has the `postman` client that chapter 4 adds.
+
+[The big picture](00-overview.md) shows where this chapter fits.
+
 ## The words
 
 | Word | Meaning here |
